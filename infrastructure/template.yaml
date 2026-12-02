@@ -1,0 +1,139 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Optional AWS deployment stack for the Intelligent Serverless Auto-Scaling System.
+  Provisioning this template in an AWS account may incur AWS charges.
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: dev
+  MinProvisionedConcurrency:
+    Type: Number
+    Default: 2
+    MinValue: 1
+  MaxProvisionedConcurrency:
+    Type: Number
+    Default: 50
+    MinValue: 1
+  TargetUtilization:
+    Type: Number
+    Default: 0.7
+    MinValue: 0.1
+    MaxValue: 0.9
+
+Globals:
+  Function:
+    Timeout: 10
+    MemorySize: 512
+    Runtime: python3.12
+
+Resources:
+  ServerlessApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: !Ref EnvironmentName
+      Description: API Gateway endpoint for incoming serverless workload requests
+
+  RequestDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'intelligent-autoscaler-dlq-${EnvironmentName}'
+      MessageRetentionPeriod: 1209600
+
+  RequestBufferQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'intelligent-autoscaler-buffer-${EnvironmentName}'
+      VisibilityTimeout: 60
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt RequestDeadLetterQueue.Arn
+        maxReceiveCount: 3
+
+  WorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub 'intelligent-autoscaler-worker-${EnvironmentName}'
+      CodeUri: .
+      Handler: lambda_handler.handler
+      AutoPublishAlias: live
+      ProvisionedConcurrencyConfig:
+        ProvisionedConcurrentExecutions: !Ref MinProvisionedConcurrency
+      Environment:
+        Variables:
+          SQS_QUEUE_URL: !Ref RequestBufferQueue
+          ENV_NAME: !Ref EnvironmentName
+      Policies:
+        - SQSPollerPolicy:
+            QueueName: !GetAtt RequestBufferQueue.QueueName
+        - Statement:
+            - Effect: Allow
+              Action:
+                - cloudwatch:PutMetricData
+              Resource: '*'
+      Events:
+        ApiRequest:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ServerlessApi
+            Path: /process
+            Method: POST
+        BufferedSqsBatch:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt RequestBufferQueue.Arn
+            BatchSize: 10
+
+  ProvisionedConcurrencyScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    DependsOn: WorkerFunctionAliaslive
+    Properties:
+      MaxCapacity: !Ref MaxProvisionedConcurrency
+      MinCapacity: !Ref MinProvisionedConcurrency
+      ResourceId: !Sub 'function:${WorkerFunction}:live'
+      RoleARN: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-service-role/lambda.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_LambdaConcurrency'
+      ScalableDimension: lambda:function:ProvisionedConcurrency
+      ServiceNamespace: lambda
+
+  ProvisionedConcurrencyScalingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: !Sub 'lambda-pc-utilization-${EnvironmentName}'
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref ProvisionedConcurrencyScalableTarget
+      TargetTrackingScalingPolicyConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: LambdaProvisionedConcurrencyUtilization
+        TargetValue: !Ref TargetUtilization
+        ScaleInCooldown: 120
+        ScaleOutCooldown: 30
+
+  HighQueueDepthAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'autoscaler-sqs-depth-${EnvironmentName}'
+      AlarmDescription: Alerts when buffered requests in SQS exceed threshold
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt RequestBufferQueue.QueueName
+      Statistic: Average
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 100
+      ComparisonOperator: GreaterThanThreshold
+
+Outputs:
+  ApiEndpoint:
+    Description: API Gateway URL for the worker Lambda
+    Value: !Sub 'https://${ServerlessApi}.execute-api.${AWS::Region}.amazonaws.com/${EnvironmentName}/process'
+  WorkerFunctionName:
+    Description: Deployed Lambda function name
+    Value: !Ref WorkerFunction
+  SqsQueueUrl:
+    Description: SQS buffer queue URL
+    Value: !Ref RequestBufferQueue
+  ScalingResourceId:
+    Description: ResourceId for Application Auto Scaling
+    Value: !Sub 'function:${WorkerFunction}:live'

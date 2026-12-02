@@ -1,0 +1,10 @@
+version = 0.1
+
+[default.deploy.parameters]
+stack_name = "intelligent-serverless-autoscaler"
+resolve_s3 = true
+s3_prefix = "intelligent-serverless-autoscaler"
+region = "us-east-1"
+confirm_changeset = true
+capabilities = "CAPABILITY_IAM"
+parameter_overrides = "EnvironmentName=dev MinProvisionedConcurrency=2 MaxProvisionedConcurrency=50 TargetUtilization=0.7"
