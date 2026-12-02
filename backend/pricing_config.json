@@ -1,0 +1,9 @@
+{
+  "currency": "USD",
+  "note": "Configurable pricing assumptions for local simulation cost estimation. Values are illustrative defaults modeled on typical FaaS pricing tiers and are NOT live AWS billing quotes.",
+  "request_cost_per_million": 0.20,
+  "gb_second_cost": 0.0000166667,
+  "provisioned_concurrency_gb_second_cost": 0.0000041667,
+  "default_memory_mb": 512,
+  "cold_start_overhead_ms": 150.0
+}
